@@ -363,6 +363,47 @@
     }
     .play-ring svg { width: 26px; height: 26px; fill: #fae7be; margin-left: 4px; }
 
+    /* Shown only when browser blocks unmuted autoplay before any user gesture */
+    .sound-start-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 32;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: rgba(4, 5, 9, 0.36);
+      backdrop-filter: blur(2px);
+      cursor: pointer;
+    }
+    .sound-start-overlay.show { display: flex; }
+    .sound-start-ring {
+      width: 78px;
+      height: 78px;
+      border-radius: 50%;
+      background: rgba(10, 11, 16, 0.72);
+      border: 1.5px solid rgba(235, 198, 128, 0.85);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+      animation: softPulse 2.1s ease-in-out infinite;
+    }
+    .sound-start-ring svg { width: 30px; height: 30px; fill: #fae7be; margin-left: 4px; }
+    .sound-start-label {
+      font-family: "Amiri", "Segoe UI", Tahoma, sans-serif;
+      font-size: 18px;
+      font-weight: 700;
+      color: #fae7be;
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
+      background: rgba(8, 9, 14, 0.68);
+      border: 1px solid rgba(226, 189, 118, 0.45);
+      padding: 6px 18px;
+      border-radius: 999px;
+      backdrop-filter: blur(8px);
+    }
+
     /* Minimal floating bottom controls (auto-hide during playback) */
     .controls {
       position: absolute;
@@ -445,7 +486,7 @@
   <main class="viewport">
     <div id="shell" class="player-shell">
       <video id="video" playsinline webkit-playsinline preload="auto" poster="./poster.jpg" loop>
-        <source src="./zaynab_story_60s.mp4" type="video/mp4" />
+        <source src="./zaynab_story_60s.mp4?v=2" type="video/mp4" />
       </video>
 
       <!-- Cinematic Fragment-Assembling Intro -->
@@ -468,10 +509,10 @@
           <div class="intro-divider"><span style="color:#d8ae63; font-size:15px;">✦</span></div>
           <div class="intro-sub">عليها السلام</div>
         </div>
-        <button id="skipIntroBtn" type="button" class="skip-btn">تخطي ◂</button>
+        <button id="skipIntroBtn" type="button" class="skip-btn">ابدأ بالصوت ◂</button>
       </div>
 
-      <!-- Subtle unmute prompt (only if browser blocks unmuted autoplay) -->
+      <!-- Subtle unmute prompt (fallback if viewer manually mutes) -->
       <button id="unmutePill" type="button" class="unmute-pill" aria-label="تشغيل الصوت">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
@@ -480,6 +521,14 @@
         </svg>
         <span>تشغيل الصوت</span>
       </button>
+
+      <!-- Centered tap-to-play-with-sound overlay (only when browser blocks unmuted autoplay) -->
+      <div id="soundStartOverlay" class="sound-start-overlay" role="button" aria-label="اضغط للتشغيل بالصوت">
+        <div class="sound-start-ring">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </div>
+        <span class="sound-start-label">اضغط للتشغيل بالصوت</span>
+      </div>
 
       <!-- Manual Pause Indicator -->
       <div id="pauseOverlay" class="pause-overlay" role="button" aria-label="متابعة التشغيل">
@@ -524,6 +573,7 @@
     const introCanvas = document.getElementById("introCanvas");
     const skipIntroBtn = document.getElementById("skipIntroBtn");
     const unmutePill = document.getElementById("unmutePill");
+    const soundStartOverlay = document.getElementById("soundStartOverlay");
     const pauseOverlay = document.getElementById("pauseOverlay");
     const controls = document.getElementById("controls");
     const playBtn = document.getElementById("playBtn");
@@ -538,6 +588,8 @@
     let introDone = false;
     let introAnimId = null;
     let introTimer = null;
+    let awaitingSoundStart = false;
+    let audioUnlocked = false;
 
     // Gentle glowing ember particles during intro
     function runIntroParticles() {
@@ -603,12 +655,13 @@
       muteIcon.innerHTML = video.muted
         ? '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line>'
         : '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>';
-      if (introDone) unmutePill.classList.toggle("show", video.muted);
+      if (introDone) unmutePill.classList.toggle("show", video.muted && !awaitingSoundStart);
     }
 
     function syncPlayUI() {
       const playing = !video.paused && !video.ended;
-      if (introDone) pauseOverlay.classList.toggle("show", !playing);
+      soundStartOverlay.classList.toggle("show", introDone && awaitingSoundStart && !playing);
+      if (introDone) pauseOverlay.classList.toggle("show", !playing && !awaitingSoundStart);
       playIcon.innerHTML = playing
         ? '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
         : '<path d="M8 5v14l11-7z"/>';
@@ -617,7 +670,7 @@
     }
 
     function showControls() {
-      if (!introDone) return;
+      if (!introDone || awaitingSoundStart) return;
       controls.classList.remove("idle");
       clearTimeout(hideTimer);
     }
@@ -629,18 +682,40 @@
       }, 2400);
     }
 
-    // Immediate Story Autoplay: try unmuted first; if blocked by browser, play muted immediately + show subtle unmute pill
+    // Unlock audio element synchronously on first tap during intro so autoplay succeeds with sound
+    function unlockVideoElement() {
+      if (audioUnlocked || introDone) return;
+      audioUnlocked = true;
+      video.muted = false;
+      const p = video.play();
+      if (p !== undefined) {
+        p.then(() => {
+          if (!introDone) {
+            video.pause();
+            video.currentTime = 0;
+          }
+        }).catch(() => {
+          audioUnlocked = false;
+        });
+      }
+    }
+
+    // Try unmuted playback immediately; if blocked by browser policy, pause cleanly at 00:00 and show centered tap-for-sound button
     function startStoryPlayback(fromStart = false) {
       if (fromStart) video.currentTime = 0;
+      awaitingSoundStart = false;
       video.muted = false;
       const attempt = video.play();
       if (attempt !== undefined) {
         attempt.then(() => {
+          audioUnlocked = true;
+          awaitingSoundStart = false;
           syncMuteUI();
           syncPlayUI();
         }).catch(() => {
-          video.muted = true;
-          video.play().catch(() => {});
+          video.pause();
+          if (fromStart) video.currentTime = 0;
+          awaitingSoundStart = true;
           syncMuteUI();
           syncPlayUI();
         });
@@ -660,13 +735,19 @@
       setTimeout(() => {
         introScreen.classList.add("gone");
         syncMuteUI();
-        scheduleHide();
+        syncPlayUI();
+        if (!awaitingSoundStart) scheduleHide();
       }, 950);
     }
 
     function togglePlay() {
+      if (awaitingSoundStart) {
+        startStoryPlayback(true);
+        return;
+      }
       if (video.paused || video.ended) {
         if (video.ended) video.currentTime = 0;
+        video.muted = false;
         video.play().catch(() => {
           video.muted = true;
           video.play();
@@ -677,7 +758,12 @@
       }
     }
 
-    // Unlock audio smoothly on first user tap anywhere if browser forced muted autoplay
+    soundStartOverlay.addEventListener("click", (e) => {
+      e.stopPropagation();
+      startStoryPlayback(true);
+    });
+
+    // Unlock audio smoothly on first user tap anywhere if viewer muted manually
     unmutePill.addEventListener("click", (e) => {
       e.stopPropagation();
       video.muted = false;
@@ -687,18 +773,20 @@
 
     skipIntroBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      // User clicked skip -> we have a gesture, unmute immediately!
-      video.muted = false;
+      // User clicked start -> guaranteed gesture, launch unmuted immediately from 00:00!
+      audioUnlocked = true;
       finishIntro();
     });
 
-    // Clicking intro area unlocks sound & lets user enjoy or finish cleanly
-    introScreen.addEventListener("click", () => {
-      video.muted = false;
-    });
+    // Tapping anywhere on the intro unlocks audio inside the gesture so the story plays with sound right after
+    introScreen.addEventListener("click", unlockVideoElement);
 
     pauseOverlay.addEventListener("click", togglePlay);
     video.addEventListener("click", () => {
+      if (awaitingSoundStart) {
+        startStoryPlayback(true);
+        return;
+      }
       if (video.muted && unmutePill.classList.contains("show")) {
         video.muted = false;
         syncMuteUI();
